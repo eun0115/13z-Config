@@ -1,4 +1,4 @@
-# Waves MaxxAudio 4 on Linux – Dell Inspiron 13z 5323
+# Waves MaxxAudio 4 on Linux
 
 A Linux implementation of the Waves MaxxAudio 4 speaker profiles found in the Dell Inspiron 13z 5323. The project uses the original `5B_MA4.mps` profile and reverse-engineered Cirrus Logic CS4213 codec settings (`1028:055B`) to bring back the laptop's original audio processing.
 

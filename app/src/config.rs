@@ -3,14 +3,13 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 pub const APP_ID: &str = "io.github.eun0115.WhatsWavesMaxx";
 pub const APP_TITLE: &str = "MaxxAudio 4";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const PREAMP_MIN_DB: f64 = -12.0;
-pub const PREAMP_MAX_DB: f64 = 6.0;
 pub const SERVICE_NAME: &str = "dell5323-maxxaudio.service";
 pub const QUICKSET_SYSTEM_CONFIG: &str = "/etc/dell5323-buttons.conf";
 pub const QUICKSET_APP_ACTION: &str = "/usr/local/bin/dell5323-maxxaudio-app --toggle";
@@ -75,19 +74,6 @@ pub fn next_mode(current: &str) -> &'static str {
     PROFILES[(idx + 1) % PROFILES.len()].key
 }
 
-pub fn clamp_preamp_db(value: f64) -> f64 {
-    let clamped = value.clamp(PREAMP_MIN_DB, PREAMP_MAX_DB);
-    (clamped * 100.0).round() / 100.0
-}
-
-pub fn format_db(val: f64) -> String {
-    if val.abs() < 0.005 {
-        "0.0 dB".to_string()
-    } else {
-        format!("{:+.1} dB", val)
-    }
-}
-
 pub fn xdg_config_home() -> PathBuf {
     if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
         if !xdg.trim().is_empty() {
@@ -123,29 +109,13 @@ pub fn read_saved_mode() -> String {
     "maxxsense".to_string()
 }
 
-pub fn read_saved_preamp() -> f64 {
-    let path = app_config_dir().join("preamp_db");
-    if let Ok(contents) = fs::read_to_string(path) {
-        if let Some(first) = contents.lines().next() {
-            if let Ok(val) = first.trim().parse::<f64>() {
-                return clamp_preamp_db(val);
-            }
-        }
-    }
-    0.0
-}
-
-pub fn state_mtime_signature() -> (u64, u64) {
-    let dir = app_config_dir();
-    let mtime = |p: PathBuf| -> u64 {
-        fs::metadata(p)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() * 1_000_000_000 + u64::from(d.subsec_nanos()))
-            .unwrap_or(0)
-    };
-    (mtime(dir.join("current_mode")), mtime(dir.join("preamp_db")))
+pub fn state_mtime_signature() -> u64 {
+    fs::metadata(app_config_dir().join("current_mode"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() * 1_000_000_000 + u64::from(d.subsec_nanos()))
+        .unwrap_or(0)
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -182,7 +152,6 @@ pub fn find_cli_binary() -> Option<PathBuf> {
         return Some(found);
     }
 
-    // Fallback when running directly from a repo checkout (app/target/release/...)
     if let Ok(exe) = env::current_exe() {
         for ancestor in exe.ancestors().skip(1).take(5) {
             let repo_cli = ancestor.join("src").join("dell5323-audio-mode");
@@ -199,10 +168,35 @@ pub fn find_cli_binary() -> Option<PathBuf> {
     None
 }
 
+/// Ensure subprocesses (dell5323-audio-mode / systemctl) always have standard PATH
+/// and XDG_RUNTIME_DIR even when launched from a minimal systemd --user daemon.
+pub fn configure_subprocess_env(cmd: &mut Command) {
+    let cur_path = env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<&str> = cur_path.split(':').filter(|s| !s.is_empty()).collect();
+    for fallback in ["/usr/local/bin", "/usr/bin", "/bin"] {
+        if !parts.contains(&fallback) {
+            parts.push(fallback);
+        }
+    }
+    cmd.env("PATH", parts.join(":"));
+
+    let has_runtime = env::var("XDG_RUNTIME_DIR")
+        .map(|v| !v.is_empty() && Path::new(&v).is_dir())
+        .unwrap_or(false);
+    if !has_runtime {
+        if let Ok(uid_meta) = fs::metadata("/proc/self") {
+            use std::os::unix::fs::MetadataExt;
+            let fallback_run = format!("/run/user/{}", uid_meta.uid());
+            if Path::new(&fallback_run).is_dir() {
+                cmd.env("XDG_RUNTIME_DIR", fallback_run);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DspStatus {
     pub mode: String,
-    pub preamp_db: f64,
     pub ctrl_id: String,
     pub sink_id: String,
     pub pipewire_ok: bool,
@@ -210,10 +204,9 @@ pub struct DspStatus {
 }
 
 impl DspStatus {
-    pub fn initial(mode: String, preamp_db: f64) -> Self {
+    pub fn initial(mode: String) -> Self {
         Self {
             mode,
-            preamp_db,
             ctrl_id: String::new(),
             sink_id: String::new(),
             pipewire_ok: false,
@@ -222,8 +215,8 @@ impl DspStatus {
     }
 }
 
-pub fn parse_status_output(text: &str, fallback_mode: &str, fallback_preamp: f64) -> DspStatus {
-    let mut st = DspStatus::initial(fallback_mode.to_string(), fallback_preamp);
+pub fn parse_status_output(text: &str, fallback_mode: &str) -> DspStatus {
+    let mut st = DspStatus::initial(fallback_mode.to_string());
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -235,14 +228,6 @@ pub fn parse_status_output(text: &str, fallback_mode: &str, fallback_preamp: f64
                     let mode = tok.to_ascii_lowercase();
                     if is_valid_mode(&mode) {
                         st.mode = mode;
-                    }
-                }
-            }
-        } else if line.starts_with("DSP Preamp") {
-            if let Some((_, rhs)) = line.split_once(':') {
-                if let Some(tok) = rhs.split_whitespace().next() {
-                    if let Ok(val) = tok.parse::<f64>() {
-                        st.preamp_db = clamp_preamp_db(val);
                     }
                 }
             }
@@ -299,7 +284,11 @@ fn read_buttons_ini(path: &Path, out: &mut BTreeMap<String, String>) {
     }
 }
 
-fn write_buttons_ini(path: &Path, header: &str, entries: &BTreeMap<String, String>) -> std::io::Result<()> {
+fn write_buttons_ini(
+    path: &Path,
+    header: &str,
+    entries: &BTreeMap<String, String>,
+) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -361,16 +350,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preamp_clamping_and_format() {
-        assert_eq!(clamp_preamp_db(10.0), 6.0);
-        assert_eq!(clamp_preamp_db(-20.0), -12.0);
-        assert_eq!(clamp_preamp_db(1.5), 1.5);
-        assert_eq!(format_db(0.0), "0.0 dB");
-        assert_eq!(format_db(1.5), "+1.5 dB");
-        assert_eq!(format_db(-2.5), "-2.5 dB");
-    }
-
-    #[test]
     fn mode_cycling_wraps() {
         assert_eq!(next_mode("maxxsense"), "music");
         assert_eq!(next_mode("gaming"), "off");
@@ -381,14 +360,12 @@ mod tests {
     fn parses_status_output() {
         let sample = "\
 Mode           : music (Music)
-DSP Preamp     : -1.50 dB (file: /home/u/.config/dell5323-maxxaudio/preamp_db)
 Cached Ctrl ID : 58
 CTRL_ID=58
 SINK_ID=58
 ";
-        let st = parse_status_output(sample, "maxxsense", 0.0);
+        let st = parse_status_output(sample, "maxxsense");
         assert_eq!(st.mode, "music");
-        assert_eq!(st.preamp_db, -1.5);
         assert_eq!(st.ctrl_id, "58");
         assert_eq!(st.sink_id, "58");
         assert!(st.pipewire_ok);
@@ -415,13 +392,19 @@ SINK_ID=58
 
         let mut map = BTreeMap::new();
         read_buttons_ini(&conf, &mut map);
-        assert_eq!(map.get("KEY_PROG2").map(String::as_str), Some(QUICKSET_APP_ACTION));
+        assert_eq!(
+            map.get("KEY_PROG2").map(String::as_str),
+            Some(QUICKSET_APP_ACTION)
+        );
         assert_eq!(map.get("KEY_PROG3").map(String::as_str), Some("firefox"));
 
         assert!(unbind_quickset_button2().unwrap());
         let mut map2 = BTreeMap::new();
         read_buttons_ini(&conf, &mut map2);
-        assert_eq!(map2.get("KEY_PROG2").map(String::as_str), Some("cycle-maxxaudio"));
+        assert_eq!(
+            map2.get("KEY_PROG2").map(String::as_str),
+            Some("cycle-maxxaudio")
+        );
         assert_eq!(map2.get("KEY_PROG3").map(String::as_str), Some("firefox"));
 
         if let Some(v) = prev_xdg {

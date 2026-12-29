@@ -1,7 +1,7 @@
 use crate::config::{
-    clamp_preamp_db, find_cli_binary, find_in_path, format_db, next_mode, parse_status_output,
-    profile_by_key, read_saved_mode, read_saved_preamp, state_mtime_signature, DspStatus, APP_ID,
-    APP_TITLE, PREAMP_MAX_DB, PREAMP_MIN_DB, PROFILES, SERVICE_NAME,
+    configure_subprocess_env, find_cli_binary, find_in_path, next_mode, parse_status_output,
+    profile_by_key, read_saved_mode, state_mtime_signature, DspStatus, APP_ID, APP_TITLE, PROFILES,
+    SERVICE_NAME,
 };
 use crate::icons::{IconState, ProfileIcon};
 use gtk::gdk;
@@ -10,7 +10,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, Grid, HeaderBar,
-    Label, Orientation, ReliefStyle, Scale, Settings, StyleContext, Switch, WindowPosition,
+    Label, Orientation, ReliefStyle, Settings, StyleContext, WindowPosition,
     STYLE_PROVIDER_PRIORITY_APPLICATION,
 };
 use std::cell::{Cell, RefCell};
@@ -33,7 +33,7 @@ headerbar.maxx-mini-header {
     background-color: #181c26;
     background-image: none;
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    min-height: 38px;
+    min-height: 36px;
     padding: 0 8px;
 }
 
@@ -106,69 +106,6 @@ headerbar.maxx-mini-header .title {
     color: #fcd34d;
 }
 
-.maxx-preamp-row {
-    background-color: #181c26;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 10px;
-    padding: 6px 10px;
-}
-
-.maxx-muted {
-    color: #8f9bb0;
-    font-size: 8.5pt;
-    font-weight: 600;
-}
-
-.maxx-val-btn {
-    background-color: transparent;
-    background-image: none;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    padding: 2px 6px;
-    color: #60b4ff;
-    font-size: 8.8pt;
-    font-weight: 700;
-    box-shadow: none;
-    min-width: 52px;
-}
-
-.maxx-val-btn:hover {
-    background-color: rgba(59, 158, 255, 0.14);
-    border-color: rgba(59, 158, 255, 0.30);
-}
-
-scale.maxx-mini-scale trough {
-    min-height: 5px;
-    border-radius: 3px;
-    border: none;
-    background-color: #272f40;
-}
-
-scale.maxx-mini-scale highlight {
-    border-radius: 3px;
-    border: none;
-    background-color: #3b9eff;
-}
-
-scale.maxx-mini-scale slider {
-    min-width: 14px;
-    min-height: 14px;
-    border-radius: 999px;
-    background-color: #f8fafc;
-    border: 2px solid #3b9eff;
-    box-shadow: none;
-}
-
-switch.maxx-mini-switch {
-    background-color: #2a3244;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-}
-
-switch.maxx-mini-switch:checked {
-    background-color: #2563eb;
-    border-color: #60a5fa;
-}
-
 .maxx-offline-bar {
     background-color: rgba(239, 68, 68, 0.12);
     border: 1px solid rgba(239, 68, 68, 0.30);
@@ -209,21 +146,14 @@ struct AppState {
     window: ApplicationWindow,
     cli_bin: Option<PathBuf>,
     current_mode: RefCell<String>,
-    last_active_mode: RefCell<String>,
-    preamp_db: Cell<f64>,
     dsp_status: RefCell<DspStatus>,
-    updating: Cell<bool>,
-    last_sig: Cell<(u64, u64)>,
+    last_sig: Cell<u64>,
     apply_seq: Arc<AtomicU64>,
-    preamp_timer: RefCell<Option<glib::SourceId>>,
     tx: glib::Sender<UiMsg>,
 
     status_dot: Label,
-    power_switch: Switch,
     profile_buttons: HashMap<&'static str, Button>,
     profile_icons: HashMap<&'static str, ProfileIcon>,
-    preamp_scale: Scale,
-    preamp_btn: Button,
     offline_bar: GtkBox,
     offline_lbl: Label,
     start_btn: Button,
@@ -231,13 +161,8 @@ struct AppState {
 
 impl AppState {
     fn sync_ui(&self) {
-        self.updating.set(true);
-
         let cur_mode = self.current_mode.borrow().clone();
         let profile = profile_by_key(&cur_mode).unwrap_or(&PROFILES[0]);
-        if !profile.is_bypass {
-            *self.last_active_mode.borrow_mut() = profile.key.to_string();
-        }
 
         for (&key, btn) in &self.profile_buttons {
             let ctx = btn.style_context();
@@ -258,15 +183,7 @@ impl AppState {
             }
         }
 
-        let preamp = self.preamp_db.get();
-        self.power_switch.set_active(!profile.is_bypass);
-        self.preamp_scale.set_value(preamp);
-        self.preamp_scale.set_sensitive(!profile.is_bypass);
-        self.preamp_btn.set_sensitive(!profile.is_bypass);
-        self.preamp_btn.set_label(&format_db(preamp));
         self.update_status_indicator();
-
-        self.updating.set(false);
     }
 
     fn update_status_indicator(&self) {
@@ -330,54 +247,21 @@ impl AppState {
         let tx = self.tx.clone();
 
         thread::spawn(move || {
-            let result = Command::new(&cli)
-                .args(["set", &mode_owned])
-                .env("DELL5323_QUIET", "1")
-                .output();
-            let (ok, err) = match result {
-                Ok(out) => (
-                    out.status.success(),
-                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                ),
+            let mut cmd = Command::new(&cli);
+            configure_subprocess_env(&mut cmd);
+            cmd.args(["set", &mode_owned]).env("DELL5323_QUIET", "1");
+
+            let (ok, err) = match cmd.output() {
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let msg = if !stderr.is_empty() { stderr } else { stdout };
+                    (out.status.success(), msg)
+                }
                 Err(e) => (false, e.to_string()),
             };
             let _ = tx.send(UiMsg::ApplyDone { seq, ok, err });
         });
-    }
-
-    fn apply_preamp(&self, db_val: f64) {
-        let Some(cli) = self.cli_bin.clone() else {
-            return;
-        };
-
-        let seq = self.apply_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let db_str = format!("{:.2}", db_val);
-        let tx = self.tx.clone();
-
-        thread::spawn(move || {
-            let result = Command::new(&cli)
-                .args(["preamp", &db_str])
-                .env("DELL5323_QUIET", "1")
-                .output();
-            let (ok, err) = match result {
-                Ok(out) => (
-                    out.status.success(),
-                    String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                ),
-                Err(e) => (false, e.to_string()),
-            };
-            let _ = tx.send(UiMsg::ApplyDone { seq, ok, err });
-        });
-    }
-
-    fn set_preamp_immediate(&self, val: f64) {
-        if let Some(id) = self.preamp_timer.borrow_mut().take() {
-            id.remove();
-        }
-        let clamped = clamp_preamp_db(val);
-        self.preamp_db.set(clamped);
-        self.sync_ui();
-        self.apply_preamp(clamped);
     }
 
     fn refresh_status(&self) {
@@ -389,14 +273,17 @@ impl AppState {
 
         thread::spawn(move || {
             let fallback_mode = read_saved_mode();
-            let fallback_preamp = read_saved_preamp();
-            let st = match Command::new(&cli).arg("status").output() {
+            let mut cmd = Command::new(&cli);
+            configure_subprocess_env(&mut cmd);
+            cmd.arg("status");
+
+            let st = match cmd.output() {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
-                    parse_status_output(&stdout, &fallback_mode, fallback_preamp)
+                    parse_status_output(&stdout, &fallback_mode)
                 }
                 Err(e) => {
-                    let mut st = DspStatus::initial(fallback_mode, fallback_preamp);
+                    let mut st = DspStatus::initial(fallback_mode);
                     st.error = e.to_string();
                     st
                 }
@@ -413,16 +300,15 @@ impl AppState {
         let tx = self.tx.clone();
 
         thread::spawn(move || {
-            let _ = Command::new("systemctl")
-                .args(["--user", "restart", SERVICE_NAME])
-                .output();
+            let mut cmd = Command::new("systemctl");
+            configure_subprocess_env(&mut cmd);
+            let _ = cmd.args(["--user", "restart", SERVICE_NAME]).output();
             let _ = tx.send(UiMsg::ServiceRestarted);
         });
     }
 
     fn reload_from_disk_and_refresh(&self) {
         *self.current_mode.borrow_mut() = read_saved_mode();
-        self.preamp_db.set(read_saved_preamp());
         self.last_sig.set(state_mtime_signature());
         self.sync_ui();
         self.refresh_status();
@@ -433,14 +319,14 @@ fn build_window(app: &Application) -> Rc<AppState> {
     let window = ApplicationWindow::builder()
         .application(app)
         .title(APP_TITLE)
-        .default_width(364)
+        .default_width(356)
         .resizable(false)
         .window_position(WindowPosition::Center)
         .icon_name("dell5323-maxxaudio")
         .build();
     window.style_context().add_class("maxx-mini-window");
 
-    // Minimal HeaderBar
+    // Ultra-minimal HeaderBar: status dot + title + close button
     let hb = HeaderBar::new();
     hb.set_show_close_button(true);
     hb.set_decoration_layout(Some(":close"));
@@ -453,12 +339,6 @@ fn build_window(app: &Application) -> Rc<AppState> {
     status_dot.style_context().add_class("maxx-dot");
     status_dot.style_context().add_class("maxx-dot-offline");
     hb.pack_start(&status_dot);
-
-    let power_switch = Switch::new();
-    power_switch.set_valign(Align::Center);
-    power_switch.set_tooltip_text(Some("Toggle MaxxAudio DSP on / off"));
-    power_switch.style_context().add_class("maxx-mini-switch");
-    hb.pack_end(&power_switch);
 
     window.set_titlebar(Some(&hb));
 
@@ -501,35 +381,14 @@ fn build_window(app: &Application) -> Rc<AppState> {
     }
     root.pack_start(&grid, false, false, 0);
 
-    // Slim single-row Preamp bar
-    let preamp_row = GtkBox::new(Orientation::Horizontal, 8);
-    preamp_row.style_context().add_class("maxx-preamp-row");
-
-    let preamp_lbl = Label::new(Some("Preamp"));
-    preamp_lbl.style_context().add_class("maxx-muted");
-    preamp_row.pack_start(&preamp_lbl, false, false, 0);
-
-    let preamp_scale = Scale::with_range(Orientation::Horizontal, PREAMP_MIN_DB, PREAMP_MAX_DB, 0.5);
-    preamp_scale.set_draw_value(false);
-    preamp_scale.set_hexpand(true);
-    preamp_scale.style_context().add_class("maxx-mini-scale");
-    preamp_row.pack_start(&preamp_scale, true, true, 0);
-
-    let preamp_btn = Button::with_label("0.0 dB");
-    preamp_btn.set_relief(ReliefStyle::None);
-    preamp_btn.set_tooltip_text(Some("Click to reset preamp to 0.0 dB"));
-    preamp_btn.style_context().add_class("maxx-val-btn");
-    preamp_row.pack_end(&preamp_btn, false, false, 0);
-
-    root.pack_start(&preamp_row, false, false, 0);
-
-    // Inline offline alert (hidden unless needed)
+    // Inline offline/error alert (hidden unless PipeWire DSP is offline or switch fails)
     let offline_bar = GtkBox::new(Orientation::Horizontal, 8);
     offline_bar.style_context().add_class("maxx-offline-bar");
     offline_bar.set_no_show_all(true);
 
     let offline_lbl = Label::new(Some("PipeWire DSP offline"));
     offline_lbl.set_xalign(0.0);
+    offline_lbl.set_line_wrap(true);
     offline_lbl.style_context().add_class("maxx-offline-text");
     offline_bar.pack_start(&offline_lbl, true, true, 0);
 
@@ -541,12 +400,6 @@ fn build_window(app: &Application) -> Rc<AppState> {
     window.add(&root);
 
     let initial_mode = read_saved_mode();
-    let initial_last = if initial_mode == "off" {
-        "maxxsense".to_string()
-    } else {
-        initial_mode.clone()
-    };
-    let initial_preamp = read_saved_preamp();
 
     #[allow(deprecated)]
     let (tx, rx) = glib::MainContext::channel::<UiMsg>(glib::Priority::DEFAULT);
@@ -555,31 +408,28 @@ fn build_window(app: &Application) -> Rc<AppState> {
         window: window.clone(),
         cli_bin: find_cli_binary(),
         current_mode: RefCell::new(initial_mode.clone()),
-        last_active_mode: RefCell::new(initial_last),
-        preamp_db: Cell::new(initial_preamp),
-        dsp_status: RefCell::new(DspStatus::initial(initial_mode, initial_preamp)),
-        updating: Cell::new(false),
+        dsp_status: RefCell::new(DspStatus::initial(initial_mode)),
         last_sig: Cell::new(state_mtime_signature()),
         apply_seq: Arc::new(AtomicU64::new(0)),
-        preamp_timer: RefCell::new(None),
         tx,
         status_dot,
-        power_switch: power_switch.clone(),
         profile_buttons,
         profile_icons,
-        preamp_scale: preamp_scale.clone(),
-        preamp_btn: preamp_btn.clone(),
         offline_bar,
         offline_lbl,
         start_btn: start_btn.clone(),
     });
 
     // Receive worker thread messages on the GTK main loop
-    let st_rx = Rc::clone(&state);
+    let weak_rx = Rc::downgrade(&state);
     rx.attach(None, move |msg| {
+        let Some(st_rx) = weak_rx.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         match msg {
             UiMsg::ApplyDone { seq, ok, err } => {
                 if seq == st_rx.apply_seq.load(Ordering::SeqCst) {
+                    st_rx.last_sig.set(state_mtime_signature());
                     {
                         let mut st = st_rx.dsp_status.borrow_mut();
                         st.pipewire_ok = ok;
@@ -591,7 +441,10 @@ fn build_window(app: &Application) -> Rc<AppState> {
                             err
                         };
                     }
-                    st_rx.update_status_indicator();
+                    if !ok {
+                        *st_rx.current_mode.borrow_mut() = read_saved_mode();
+                    }
+                    st_rx.sync_ui();
                 }
             }
             UiMsg::StatusRefreshed(new_st) => {
@@ -607,70 +460,28 @@ fn build_window(app: &Application) -> Rc<AppState> {
         glib::ControlFlow::Continue
     });
 
-    // Connect profile tile clicks
+    // Connect profile tile clicks (weak Rc prevents reference cycles)
     for (&key, btn) in &state.profile_buttons {
-        let st = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         btn.connect_clicked(move |_| {
-            st.apply_mode(key);
-        });
-    }
-
-    // Connect DSP on/off switch
-    {
-        let st = Rc::clone(&state);
-        power_switch.connect_active_notify(move |sw| {
-            if st.updating.get() {
-                return;
-            }
-            if sw.is_active() {
-                let target = st.last_active_mode.borrow().clone();
-                st.apply_mode(&target);
-            } else {
-                st.apply_mode("off");
+            if let Some(st) = weak_st.upgrade() {
+                st.apply_mode(key);
             }
         });
     }
 
-    // Connect Preamp slider (debounced 120ms) & reset button
     {
-        let st = Rc::clone(&state);
-        preamp_scale.connect_value_changed(move |sc| {
-            if st.updating.get() {
-                return;
-            }
-            let snapped = clamp_preamp_db((sc.value() * 2.0).round() / 2.0);
-            st.preamp_db.set(snapped);
-            st.preamp_btn.set_label(&format_db(snapped));
-
-            if let Some(old_id) = st.preamp_timer.borrow_mut().take() {
-                old_id.remove();
-            }
-            let st_commit = Rc::clone(&st);
-            let id = glib::timeout_add_local_once(Duration::from_millis(120), move || {
-                st_commit.preamp_timer.borrow_mut().take();
-                st_commit.apply_preamp(st_commit.preamp_db.get());
-            });
-            *st.preamp_timer.borrow_mut() = Some(id);
-        });
-    }
-
-    {
-        let st = Rc::clone(&state);
-        preamp_btn.connect_clicked(move |_| {
-            st.set_preamp_immediate(0.0);
-        });
-    }
-
-    {
-        let st = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         start_btn.connect_clicked(move |_| {
-            st.restart_service();
+            if let Some(st) = weak_st.upgrade() {
+                st.restart_service();
+            }
         });
     }
 
     // Keyboard shortcuts: 1-6 profiles, C cycle, R refresh, Esc / Ctrl+Q / Ctrl+W close
     {
-        let st = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         window.connect_key_press_event(move |win, event| {
             let key = event.keyval();
             let mods = event.state();
@@ -696,6 +507,10 @@ fn build_window(app: &Application) -> Rc<AppState> {
             if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::MOD1_MASK) {
                 return glib::Propagation::Proceed;
             }
+
+            let Some(st) = weak_st.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
 
             let mode_opt = match key {
                 gdk::keys::constants::_1 => Some("maxxsense"),
@@ -733,12 +548,8 @@ fn build_window(app: &Application) -> Rc<AppState> {
         if sig != st.last_sig.get() {
             st.last_sig.set(sig);
             let disk_mode = read_saved_mode();
-            let disk_preamp = read_saved_preamp();
-            let mode_changed = *st.current_mode.borrow() != disk_mode;
-            let preamp_changed = (st.preamp_db.get() - disk_preamp).abs() > 0.01;
-            if mode_changed || preamp_changed {
+            if *st.current_mode.borrow() != disk_mode {
                 *st.current_mode.borrow_mut() = disk_mode;
-                st.preamp_db.set(disk_preamp);
                 st.sync_ui();
             }
         }

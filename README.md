@@ -8,11 +8,11 @@ It uses an ALSA HDA patch to configure the codec during boot and a PipeWire filt
 
 - **Cirrus Logic CS4213 initialization:** Applies the HDA `InitVerbs` extracted from Dell's `CSLFDx64.sys`, including settings for NID `0x01` and vendor widget NID `0x09`.
 - **PipeWire DSP:** Uses an 11-node filter-chain with built-in biquad filters. No external LADSPA or LV2 plugins are needed.
-- **Minimal QuickSet popup app (Rust + GTK 3):** Fast native Rust binary (`Waves MaxxAudio 4` / `dell5323-maxxaudio-app`) with one-click profile tiles, DSP on/off switch, and slim preamp slider.
+- **Minimal QuickSet popup app (Rust + GTK 3):** Fast native Rust binary (`Waves MaxxAudio 4` / `dell5323-maxxaudio-app`) with a compact 6-profile tile switcher (`MaxxSense`, `Music`, `Movies`, `Voice`, `Gaming`, `Off`).
 - **Dell QuickSet integration:** Automatically binds the MaxxAudio button (Button 2 / `KEY_PROG2` in [WhatsQuickSet](https://github.com/eun0115/WhatsQuickSet)) to `dell5323-maxxaudio-app --toggle`, so pressing the hardware button pops up or dismisses the minimal profile switcher.
 - **Audio profiles:** Switch between `MaxxSense`, `Music`, `Movies`, `Voice`, `Gaming`, and `Off` without restarting PipeWire.
 - **Profile indicator:** Displays a small floating OSD for 1.5 seconds through `dell5323-osd`.
-- **Preamp control:** Adjust the output preamp from the popup slider or via `dell5323-audio-mode preamp [dB]`. Values are limited to `-12.0` through `+6.0 dB`.
+- **Preamp control:** Adjust the output preamp via `dell5323-audio-mode preamp [dB]`. Values are limited to `-12.0` through `+6.0 dB`.
 - **Persistent service:** Runs as a PipeWire client with `core.daemon = false` and follows `pipewire.service` through systemd.
 
 ## Installation

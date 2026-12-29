@@ -31,16 +31,19 @@ APP_DESKTOP_DST="/usr/share/applications/dell5323-maxxaudio.desktop"
 APP_ICON_DST="/usr/share/icons/hicolor/scalable/apps/dell5323-maxxaudio.svg"
 
 dell5323_require_root
-dell5323_check_platform
 dell5323_check_hardware
+dell5323_ensure_audio_deps || true
+dell5323_check_platform
 dell5323_check_deps "install,pipewire,pw-cli,pw-dump,python3" "wpctl,pactl,flock,notify-send,gdbus"
 dell5323_manifest init
 
 TARGET_USER="$(dell5323_detect_target_user)"
 
 build_rust_app() {
+    dell5323_ensure_rust_gtk3_deps "$TARGET_USER"
+
     local cargo_cmd=""
-    if [ -n "$TARGET_USER" ]; then
+    if [ -n "$TARGET_USER" ] && dell5323_run_as_user "$TARGET_USER" test -w "$APP_DIR" 2>/dev/null; then
         local user_home
         user_home="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
         if [ -n "$user_home" ] && [ -x "$user_home/.cargo/bin/cargo" ]; then
@@ -49,14 +52,14 @@ build_rust_app() {
             cargo_cmd="$(command -v cargo)"
         fi
         if [ -n "$cargo_cmd" ]; then
-            echo "[INFO] Building native Rust Waves MaxxAudio 4 popup app (as $TARGET_USER)..."
+            echo "[INFO] Compiling native Rust Waves MaxxAudio 4 popup app (as $TARGET_USER)..."
             dell5323_run_as_user "$TARGET_USER" env \
                 PATH="${user_home:+$user_home/.cargo/bin:}$PATH" \
                 "$cargo_cmd" build --release --manifest-path "$APP_DIR/Cargo.toml"
             return $?
         fi
     elif command -v cargo >/dev/null 2>&1; then
-        echo "[INFO] Building native Rust Waves MaxxAudio 4 popup app..."
+        echo "[INFO] Compiling native Rust Waves MaxxAudio 4 popup app..."
         cargo build --release --manifest-path "$APP_DIR/Cargo.toml"
         return $?
     fi
@@ -84,13 +87,11 @@ dell5323_install_file "audio" 0644 "$OSD_SVC_SRC" "$OSD_SVC_DST"
 echo "[OK] Installed persistent PipeWire MaxxAudio 4 filter-chain -> $PW_MAIN_DST"
 echo "[OK] Installed live mode switcher CLI -> $BIN_DST"
 
-# 3. Build & install native Rust GTK 3 popup app + desktop launcher + icon
-APP_INSTALLED=0
-if [ -x "$APP_BIN_SRC" ] || build_rust_app; then
+# 3. Compile & install native Rust GTK 3 popup app + desktop launcher + icon
+if build_rust_app && [ -x "$APP_BIN_SRC" ]; then
     dell5323_install_file "audio" 0755 "$APP_BIN_SRC" "$APP_BIN_DST"
     dell5323_install_file "audio" 0644 "$APP_DESKTOP_SRC" "$APP_DESKTOP_DST"
     dell5323_install_file "audio" 0644 "$APP_ICON_SRC" "$APP_ICON_DST"
-    APP_INSTALLED=1
     echo "[OK] Installed native Rust Waves MaxxAudio 4 app -> $APP_BIN_DST"
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications 2>/dev/null || true
@@ -99,16 +100,14 @@ if [ -x "$APP_BIN_SRC" ] || build_rust_app; then
         gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
     fi
 else
-    echo "[WARN] Could not build the Rust popup app (missing cargo/rustc or libgtk-3-dev)." >&2
-    echo "       Install Rust + GTK 3 dev headers and re-run install.sh:" >&2
+    echo "ERROR: Failed to compile the native Rust Waves MaxxAudio 4 app." >&2
     dell5323_print_rust_pkg_hint
+    exit 1
 fi
 
 # 4. Enable & restart persistent MaxxAudio filter-chain + floating OSD & bind QuickSet Button 2
 if [ -n "$TARGET_USER" ]; then
-    if [ "$APP_INSTALLED" -eq 1 ]; then
-        dell5323_run_as_user "$TARGET_USER" "$APP_BIN_DST" --bind-quickset || true
-    fi
+    dell5323_run_as_user "$TARGET_USER" "$APP_BIN_DST" --bind-quickset || true
 
     if dell5323_user_bus_available "$TARGET_USER"; then
         dell5323_enable_user_service "audio" "$TARGET_USER" "dell5323-maxxaudio.service"

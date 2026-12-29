@@ -17,24 +17,11 @@ It uses an ALSA HDA patch to configure the codec during boot and a PipeWire filt
 
 ## Installation
 
-Install build dependencies for the native Rust popup app first (if not already installed):
-
-```bash
-# Debian / Ubuntu / Mint
-sudo apt install cargo rustc pkg-config libgtk-3-dev
-# Fedora
-sudo dnf install cargo rust pkgconf-pkg-config gtk3-devel
-# Arch
-sudo pacman -S rust pkgconf gtk3
-```
-
-Then run the installer:
-
 ```bash
 sudo bash install.sh
 ```
 
-The installer sets up the CS4213 firmware, PipeWire DSP configuration, audio mode command, floating OSD, builds and installs the native Rust **Waves MaxxAudio 4** app, and binds `KEY_PROG2` in `~/.config/dell5323-buttons.conf` for [WhatsQuickSet](https://github.com/eun0115/WhatsQuickSet).
+The installer automatically installs any missing runtime and build dependencies (`pipewire`, `wireplumber`, `cargo`/`rustc`, `pkg-config`, and GTK 3 development headers across Debian/Ubuntu/Mint, Fedora/RHEL, Arch, and openSUSE), compiles the native Rust **Waves MaxxAudio 4** popup app, sets up the CS4213 firmware, PipeWire DSP configuration, CLI, floating OSD, and binds `KEY_PROG2` in `~/.config/dell5323-buttons.conf` for [WhatsQuickSet](https://github.com/eun0115/WhatsQuickSet).
 
 ## Minimal Popup App & Dell QuickSet Button
 
@@ -45,13 +32,6 @@ You can also open it from your application menu (**Waves MaxxAudio 4**) or termi
 ```bash
 dell5323-maxxaudio-app           # Open the minimal popup
 dell5323-maxxaudio-app --toggle  # Toggle open/closed (bound to QuickSet Button 2)
-```
-
-To build or run directly from source without reinstalling:
-
-```bash
-cd app && cargo build --release
-./target/release/dell5323-maxxaudio-app
 ```
 
 If you want to bind/unbind QuickSet Button 2 without re-running `install.sh`:

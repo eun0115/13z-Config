@@ -20,6 +20,9 @@ Inspiron-13Z-5323-Hardware-Dump*/
 .tmp_versions/
 build/
 dist/
+target/
+app/target/
+app/Cargo.lock
 
 # Editor / OS clutter
 .DS_Store

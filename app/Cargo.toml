@@ -1,0 +1,16 @@
+[package]
+name = "dell5323-maxxaudio-app"
+version = "1.2.0"
+edition = "2021"
+description = "Minimal native GTK 3 profile switcher for Dell Inspiron 13z 5323 Waves MaxxAudio 4 DSP"
+license = "MIT"
+
+[dependencies]
+gtk = { version = "0.18", features = ["v3_24"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Waves MaxxAudio 4
+GenericName=Audio Profile Controller
+Comment=Switch Dell Inspiron 13z 5323 Waves MaxxAudio 4 DSP profiles and preamp
+Exec=/usr/local/bin/dell5323-maxxaudio-app
+Icon=dell5323-maxxaudio
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=audio;sound;equalizer;eq;maxxaudio;waves;dell;pipewire;profile;
+StartupNotify=true
+StartupWMClass=dell5323-maxxaudio-app

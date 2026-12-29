@@ -60,7 +60,7 @@ dell5323_print_pkg_hint() {
     fam="$(dell5323_detect_distro_family)"
     case "$fam" in
         debian)
-            echo "  Debian/Ubuntu/Mint : sudo apt install python3 pipewire wireplumber libnotify-bin python3-gi gir1.2-gtk-3.0" >&2
+            echo "  Debian/Ubuntu/Mint : sudo apt install python3 pipewire wireplumber libnotify-bin python3-gi python3-gi-cairo gir1.2-gtk-3.0" >&2
             ;;
         fedora)
             echo "  Fedora/RHEL        : sudo dnf install python3 pipewire wireplumber libnotify python3-gobject gtk3" >&2
@@ -75,6 +75,165 @@ dell5323_print_pkg_hint() {
             echo "  Install equivalents of: python3, pipewire, wireplumber (wpctl), libnotify, pygobject + gtk3" >&2
             ;;
     esac
+}
+
+dell5323_print_rust_pkg_hint() {
+    local fam
+    fam="$(dell5323_detect_distro_family)"
+    case "$fam" in
+        debian)
+            echo "  Debian/Ubuntu/Mint : sudo apt install cargo rustc pkg-config libgtk-3-dev build-essential" >&2
+            ;;
+        fedora)
+            echo "  Fedora/RHEL        : sudo dnf install cargo rust pkgconf-pkg-config gtk3-devel gcc" >&2
+            ;;
+        arch)
+            echo "  Arch/Manjaro/EOS   : sudo pacman -S rust pkgconf gtk3 gcc" >&2
+            ;;
+        suse)
+            echo "  openSUSE           : sudo zypper install cargo rust pkg-config gtk3-devel gcc" >&2
+            ;;
+        *)
+            echo "  Install equivalents of: cargo, rustc, pkg-config, gtk3 development headers, gcc" >&2
+            ;;
+    esac
+}
+
+# Install system packages non-interactively using the detected distro package manager
+dell5323_install_packages() {
+    local fam
+    fam="$(dell5323_detect_distro_family)"
+    case "$fam" in
+        debian)
+            DEBIAN_FRONTEND=noninteractive apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+            ;;
+        fedora)
+            if command -v dnf >/dev/null 2>&1; then
+                dnf install -y "$@"
+            else
+                yum install -y "$@"
+            fi
+            ;;
+        arch)
+            pacman -Sy --needed --noconfirm "$@"
+            ;;
+        suse)
+            zypper --non-interactive install "$@"
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Auto-install missing PipeWire/OSD runtime dependencies
+dell5323_ensure_audio_deps() {
+    local need=0 cmd
+    for cmd in pipewire pw-cli pw-dump python3 wpctl notify-send; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            need=1
+            break
+        fi
+    done
+    if [ "$need" -eq 0 ]; then
+        if ! /usr/bin/python3 -c "import gi; gi.require_version('Gtk', '3.0')" >/dev/null 2>&1 \
+            && ! python3 -c "import gi; gi.require_version('Gtk', '3.0')" >/dev/null 2>&1; then
+            need=1
+        fi
+    fi
+    [ "$need" -eq 0 ] && return 0
+
+    local fam
+    fam="$(dell5323_detect_distro_family)"
+    echo "[INFO] Installing missing PipeWire / OSD runtime dependencies ($fam)..."
+    case "$fam" in
+        debian) dell5323_install_packages python3 pipewire wireplumber libnotify-bin python3-gi gir1.2-gtk-3.0 ;;
+        fedora) dell5323_install_packages python3 pipewire wireplumber libnotify python3-gobject gtk3 ;;
+        arch)   dell5323_install_packages python pipewire wireplumber libnotify python-gobject gtk3 ;;
+        suse)   dell5323_install_packages python3 pipewire wireplumber libnotify-tools python3-gobject typelib-1_0-Gtk-3_0 ;;
+        *)
+            echo "[WARN] Unsupported package manager; please install runtime dependencies manually:" >&2
+            dell5323_print_pkg_hint
+            return 1
+            ;;
+    esac
+}
+
+# Check if a rustc binary meets minimum major.minor version (e.g. 1.87)
+dell5323_rustc_version_ge() {
+    local rustc_bin="$1" req_major="$2" req_minor="$3"
+    local ver major minor
+    ver="$("$rustc_bin" --version 2>/dev/null | awk '{print $2}' || true)"
+    major="${ver%%.*}"
+    minor="${ver#*.}"
+    minor="${minor%%.*}"
+    [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+    if (( major > req_major )) || { (( major == req_major )) && (( minor >= req_minor )); }; then
+        return 0
+    fi
+    return 1
+}
+
+# Auto-install Rust toolchain + GTK 3 development headers required to compile dell5323-maxxaudio-app
+dell5323_ensure_rust_gtk3_deps() {
+    local target_user="${1:-}"
+    local user_home="" cargo_bin="" rustc_bin=""
+    if [ -n "$target_user" ]; then
+        user_home="$(getent passwd "$target_user" | cut -d: -f6 || true)"
+    fi
+
+    if [ -n "$user_home" ] && [ -x "$user_home/.cargo/bin/cargo" ] && [ -x "$user_home/.cargo/bin/rustc" ]; then
+        cargo_bin="$user_home/.cargo/bin/cargo"
+        rustc_bin="$user_home/.cargo/bin/rustc"
+    elif command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
+        cargo_bin="$(command -v cargo)"
+        rustc_bin="$(command -v rustc)"
+    fi
+
+    local need_sys=0
+    if [ -z "$cargo_bin" ] || [ -z "$rustc_bin" ] \
+        || ! command -v pkg-config >/dev/null 2>&1 \
+        || ! command -v cc >/dev/null 2>&1 \
+        || ! pkg-config --exists gtk+-3.0 2>/dev/null; then
+        need_sys=1
+    fi
+
+    if [ "$need_sys" -eq 1 ]; then
+        local fam
+        fam="$(dell5323_detect_distro_family)"
+        echo "[INFO] Installing Rust and GTK 3 build dependencies ($fam)..."
+        case "$fam" in
+            debian) dell5323_install_packages cargo rustc pkg-config libgtk-3-dev build-essential curl ;;
+            fedora) dell5323_install_packages cargo rust pkgconf-pkg-config gtk3-devel gcc curl ;;
+            arch)   dell5323_install_packages rust pkgconf gtk3 gcc curl ;;
+            suse)   dell5323_install_packages cargo rust pkg-config gtk3-devel gcc curl ;;
+            *)
+                echo "[WARN] Unsupported package manager; please install Rust + GTK 3 dev packages manually:" >&2
+                dell5323_print_rust_pkg_hint
+                return 1
+                ;;
+        esac
+    fi
+
+    # Re-detect rustc and ensure it is recent enough (>= 1.87) for gtk-rs dependencies
+    if [ -n "$user_home" ] && [ -x "$user_home/.cargo/bin/rustc" ]; then
+        rustc_bin="$user_home/.cargo/bin/rustc"
+    elif command -v rustc >/dev/null 2>&1; then
+        rustc_bin="$(command -v rustc)"
+    fi
+
+    if [ -n "$rustc_bin" ] && ! dell5323_rustc_version_ge "$rustc_bin" 1 87; then
+        echo "[INFO] System rustc ($("$rustc_bin" --version 2>/dev/null)) is older than 1.87; installing minimal rustup stable toolchain..."
+        if command -v curl >/dev/null 2>&1; then
+            if [ -n "$target_user" ]; then
+                dell5323_run_as_user "$target_user" bash -c \
+                    'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path'
+            else
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+            fi
+        fi
+    fi
 }
 
 dell5323_detect_firmware_dir() {

@@ -30,3 +30,7 @@ Thumbs.db
 *.swp
 *.swo
 .vscode/
+
+# Diagnostic probe logs
+audio-probe-*.txt
+button2-debug-*.txt

@@ -60,7 +60,7 @@ dell5323_print_pkg_hint() {
     fam="$(dell5323_detect_distro_family)"
     case "$fam" in
         debian)
-            echo "  Debian/Ubuntu/Mint : sudo apt install python3 pipewire wireplumber libnotify-bin python3-gi gir1.2-gtk-3.0" >&2
+            echo "  Debian/Ubuntu/Mint : sudo apt install python3 pipewire wireplumber libnotify-bin python3-gi python3-gi-cairo gir1.2-gtk-3.0" >&2
             ;;
         fedora)
             echo "  Fedora/RHEL        : sudo dnf install python3 pipewire wireplumber libnotify python3-gobject gtk3" >&2
@@ -73,6 +73,28 @@ dell5323_print_pkg_hint() {
             ;;
         *)
             echo "  Install equivalents of: python3, pipewire, wireplumber (wpctl), libnotify, pygobject + gtk3" >&2
+            ;;
+    esac
+}
+
+dell5323_print_rust_pkg_hint() {
+    local fam
+    fam="$(dell5323_detect_distro_family)"
+    case "$fam" in
+        debian)
+            echo "  Debian/Ubuntu/Mint : sudo apt install cargo rustc pkg-config libgtk-3-dev" >&2
+            ;;
+        fedora)
+            echo "  Fedora/RHEL        : sudo dnf install cargo rust pkgconf-pkg-config gtk3-devel" >&2
+            ;;
+        arch)
+            echo "  Arch/Manjaro/EOS   : sudo pacman -S rust pkgconf gtk3" >&2
+            ;;
+        suse)
+            echo "  openSUSE           : sudo zypper install cargo rust pkg-config gtk3-devel" >&2
+            ;;
+        *)
+            echo "  Install equivalents of: cargo, rustc, pkg-config, gtk3 development headers" >&2
             ;;
     esac
 }

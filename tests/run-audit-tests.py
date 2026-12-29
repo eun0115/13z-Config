@@ -165,6 +165,12 @@ def test_systemd_units() -> None:
     check("MaxxAudio service BindsTo=pipewire.service", "BindsTo=pipewire.service" in pw_unit)
     check("MaxxAudio service clears stale ctrl_id cache", "dell5323-maxxaudio.ctrl_id" in pw_unit)
 
+    # Non-GNOME DEs (Cinnamon, MATE, XFCE, LXQt) do not activate graphical-session.target
+    for rel in ("dedicated-buttons/configs/dell5323-buttons.service", "dedicated-buttons/configs/dell5323-osd.service"):
+        unit_txt = read_text(rel)
+        check(f"Cross-DE WantedBy=default.target: {rel}", "WantedBy=default.target" in unit_txt)
+        check(f"No GNOME/KDE-only PartOf=graphical-session.target: {rel}", "PartOf=graphical-session.target" not in unit_txt)
+
 
 def test_pipewire_and_gain_staging() -> None:
     print("\n=== 5. PipeWire Architecture & Audio Gain Staging Checks ===")
@@ -204,6 +210,50 @@ def test_hardware_scoping_and_security() -> None:
 
     fw = read_text("maxxaudio/configs/dell-5323-cs4213.fw")
     check("CS4213 firmware targets exact codec 0x10134213 0x1028055b", "0x10134213 0x1028055b 0" in fw)
+
+
+def test_cross_de_and_linux_cleanup() -> None:
+    print("\n=== 6b. Cross-DE Adaptability & Redundant Linux Cleanup Checks ===")
+    lib_sh = read_text("scripts/lib-dell5323-installer.sh")
+    check("DE auto-detection function present", "dell5323_detect_de()" in lib_sh)
+    check("Cross-DE shortcut registration function present", "dell5323_register_button3_shortcut()" in lib_sh)
+    check("Cross-DE shortcut rollback function present", "dell5323_remove_desktop_keybinding()" in lib_sh)
+    for de_marker in (
+        "org.gnome.settings-daemon.plugins.media-keys",
+        "org.cinnamon.desktop.keybindings",
+        "org.mate.control-center.keybinding",
+        "kglobalshortcutsrc",
+        "xfce4-keyboard-shortcuts",
+        "globalkeyshortcuts.conf",
+    ):
+        check(f"DE shortcut backend supported: {de_marker}", de_marker in lib_sh)
+    check("KDE Qt mapping uses Launch (5) for XF86Launch3", "Launch (5)" in lib_sh)
+
+    tp_inst = read_text("alps-touchpad/scripts/install.sh")
+    check("Touchpad installer adapts across GNOME, Cinnamon, and MATE",
+          "org.cinnamon.desktop.peripherals.touchpad" in tp_inst and "org.mate.peripherals-touchpad" in tp_inst)
+
+    btn_cfg = read_text("dedicated-buttons/configs/dell5323-buttons.conf")
+    check("No redundant KEY_PROG4 in dell5323-buttons.conf", "KEY_PROG4" not in btn_cfg)
+    check("No redundant KEY_CONFIG in dell5323-buttons.conf", "KEY_CONFIG" not in btn_cfg)
+
+    btn_gui = read_text("dedicated-buttons/src/dell5323-button-config.py")
+    check("Button config GUI has cross-DE presets", "open-calculator" in btn_gui and "open-terminal" in btn_gui)
+    check("Button config GUI supports KDE kdialog fallback", "run_kdialog_ui" in btn_gui)
+
+    btn_run = read_text("dedicated-buttons/src/dell5323-run-button3")
+    check("Button 3 runner has DE-aware settings/calculator/terminal launchers",
+          "launch_de_settings" in btn_run and "launch_de_calculator" in btn_run and "launch_de_terminal" in btn_run)
+
+    for removed_path in (
+        "dedicated-buttons/legacy-dkms",
+        "maxxaudio/legacy",
+        "maxxaudio/optional",
+        "documentation/.gitkeep",
+        "alps-touchpad/patches/.gitkeep",
+        "alps-touchpad/src/.gitkeep",
+    ):
+        check(f"Redundant Linux path removed: {removed_path}", not os.path.exists(os.path.join(REPO_ROOT, removed_path)))
 
 
 def test_manifest_backup_and_rollback() -> None:
@@ -248,7 +298,10 @@ def test_manifest_backup_and_rollback() -> None:
 
         check("Record shared OSD under buttons", run_m("record-file", "buttons", shared_osd, "0").returncode == 0)
         check("Record gsetting original", run_m("record-gsetting", "touchpad", "alice", "org.gnome.touchpad", "tap-to-click", "false").returncode == 0)
-        check("Record keybinding", run_m("record-keybinding", "buttons", "alice", "/custom/dell5323-button3/").returncode == 0)
+        check("Record legacy GNOME keybinding", run_m("record-keybinding", "buttons", "alice", "/custom/dell5323-button3/").returncode == 0)
+        check("Record cross-DE Cinnamon keybinding", run_m("record-desktop-keybinding", "buttons", "alice", "cinnamon", "dell5323-button3").returncode == 0)
+        check("Record cross-DE XFCE keybinding with original value", run_m("record-desktop-keybinding", "buttons", "alice", "xfce", "/commands/custom/XF86Launch3", "orig-cmd").returncode == 0)
+        check("Idempotent re-record XFCE keybinding preserves orig_value", run_m("record-desktop-keybinding", "buttons", "alice", "xfce", "/commands/custom/XF86Launch3", "new-cmd").returncode == 0)
         check("Record group (not prior member)", run_m("record-group", "buttons", "alice", "systemd-journal", "0").returncode == 0)
         check("Record shared service under audio & buttons",
               run_m("record-service", "audio", "alice", "dell5323-osd.service").returncode == 0
@@ -275,7 +328,10 @@ def test_manifest_backup_and_rollback() -> None:
 
         # Rollback buttons -> shared_osd deleted, keybinding & group planned for removal
         plan_btn = json.loads(run_m("plan-rollback", "buttons").stdout)
-        check("Buttons rollback plans GNOME keybinding removal", len(plan_btn["keybindings_to_remove"]) == 1)
+        check("Buttons rollback plans legacy GNOME keybinding removal", len(plan_btn["keybindings_to_remove"]) == 1)
+        xfce_entries = [k for k in plan_btn["desktop_keybindings_to_remove"] if k["de"] == "xfce"]
+        check("Buttons rollback plans cross-DE keybinding removal (Cinnamon + XFCE)", len(plan_btn["desktop_keybindings_to_remove"]) == 2)
+        check("XFCE keybinding rollback preserves original value 'orig-cmd'", len(xfce_entries) == 1 and xfce_entries[0]["orig_value"] == "orig-cmd")
         check("Buttons rollback plans systemd-journal removal (was_member=0)", len(plan_btn["groups_to_remove"]) == 1)
         check("Buttons rollback disables shared OSD service (refcount -> 0)", len(plan_btn["services_to_disable"]) == 1)
         check("Execute buttons rollback", run_m("restore-files", "buttons").returncode == 0)
@@ -299,6 +355,7 @@ def main() -> int:
     test_systemd_units()
     test_pipewire_and_gain_staging()
     test_hardware_scoping_and_security()
+    test_cross_de_and_linux_cleanup()
     test_manifest_backup_and_rollback()
 
     print("\n================================================================")

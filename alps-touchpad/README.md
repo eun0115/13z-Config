@@ -13,8 +13,8 @@
 ## What This Package Provides
 
 1. **`configs/local-overrides.quirks`** — Upstream-compatible, DMI-scoped `libinput` quirk setting `AttrSizeHint=79x42`, light ALPS V5 activation `AttrPressureRange=8:5`, `AttrPalmPressureThreshold=120`, and internal PS/2 keyboard pairing (`AttrKeyboardIntegration=internal`) for reliable Disable-While-Typing (DWT).
-2. **`configs/99-dell5323-touchpad.conf`** — Optional Xorg `libinput` fallback (ignored under Wayland; only installed on DMI-verified Dell 5323 hardware and tracked in the installation manifest).
-3. **`scripts/install.sh` & `scripts/uninstall.sh`** — Idempotent, manifest-backed install and exact rollback (restores pre-existing quirks/Xorg files and original GNOME touchpad `gsettings`).
+2. **`configs/99-dell5323-touchpad.conf`** — Xorg `libinput` configuration (active on Cinnamon, MATE, XFCE, and X11 sessions; ignored under Wayland; tracked in the installation manifest).
+3. **`scripts/install.sh` & `scripts/uninstall.sh`** — Idempotent, manifest-backed install and exact rollback (auto-detects GNOME, Cinnamon, MATE, KDE Plasma, XFCE, and LXQt; restores pre-existing quirks/Xorg files and original touchpad `gsettings`).
 4. **`scripts/probe-alps.sh`** — Read-only diagnostic probe for `psmouse`, `libinput list-devices`, and active quirks.
 
 ## Verified Features & Hardware Boundaries

@@ -30,6 +30,7 @@ EMPTY_MANIFEST = {
     "files": {},
     "gsettings": {},
     "gnome_keybindings": {},
+    "desktop_keybindings": {},
     "groups": {},
     "user_services": {},
 }
@@ -166,7 +167,7 @@ def cmd_record_gsetting(args: list) -> int:
 
 def cmd_record_keybinding(args: list) -> int:
     """
-    Record a registered GNOME custom keybinding slot.
+    Record a registered GNOME custom keybinding slot (legacy alias).
     Usage: record-keybinding <component> <user> <slot>
     """
     comp, user, slot = args[0], args[1], args[2]
@@ -178,6 +179,29 @@ def cmd_record_keybinding(args: list) -> int:
         "slot": slot,
     }
     save_manifest(data)
+    return 0
+
+
+def cmd_record_desktop_keybinding(args: list) -> int:
+    """
+    Record a registered desktop-environment custom keybinding (GNOME, Cinnamon,
+    MATE, KDE Plasma, XFCE, LXQt) for exact rollback.
+    Idempotent on orig_value so reinstalls never clobber a pre-existing shortcut.
+    Usage: record-desktop-keybinding <component> <user> <de> <target> [orig_value]
+    """
+    comp, user, de, target = args[0], args[1], args[2], args[3]
+    orig_val = args[4] if len(args) >= 5 else ""
+    data = load_manifest()
+    kid = f"{user}::{de}::{target}"
+    if kid not in data["desktop_keybindings"]:
+        data["desktop_keybindings"][kid] = {
+            "component": comp,
+            "user": user,
+            "de": de,
+            "target": target,
+            "orig_value": orig_val,
+        }
+        save_manifest(data)
     return 0
 
 
@@ -241,6 +265,7 @@ def cmd_plan_rollback(args: list) -> int:
         "files_to_remove": [],
         "gsettings_to_restore": [],
         "keybindings_to_remove": [],
+        "desktop_keybindings_to_remove": [],
         "groups_to_remove": [],
         "services_to_disable": [],
     }
@@ -260,6 +285,10 @@ def cmd_plan_rollback(args: list) -> int:
     for _kid, entry in data["gnome_keybindings"].items():
         if entry.get("component") == comp:
             plan["keybindings_to_remove"].append(entry)
+
+    for _kid, entry in data["desktop_keybindings"].items():
+        if entry.get("component") == comp:
+            plan["desktop_keybindings_to_remove"].append(entry)
 
     for _gid, entry in data["groups"].items():
         comps = entry.get("components", [])
@@ -335,6 +364,9 @@ def cmd_restore_files(args: list) -> int:
     for kid in [k for k, v in data["gnome_keybindings"].items() if v.get("component") == comp]:
         del data["gnome_keybindings"][kid]
 
+    for kid in [k for k, v in data["desktop_keybindings"].items() if v.get("component") == comp]:
+        del data["desktop_keybindings"][kid]
+
     for gid in list(data["groups"].keys()):
         comps = data["groups"][gid].get("components", [])
         if comp in comps:
@@ -378,7 +410,8 @@ def cmd_status(_args: list) -> int:
     print(f"Installed components: {', '.join(sorted(data['components'].keys())) or '(none)'}")
     print(f"Tracked files       : {len(data['files'])}")
     print(f"Saved gsettings     : {len(data['gsettings'])}")
-    print(f"GNOME keybindings   : {len(data['gnome_keybindings'])}")
+    total_kb = len(data["desktop_keybindings"]) + len(data["gnome_keybindings"])
+    print(f"Desktop keybindings : {total_kb}")
     print(f"Tracked groups      : {len(data['groups'])}")
     print(f"User services       : {len(data['user_services'])}")
     return 0
@@ -390,6 +423,7 @@ COMMANDS = {
     "record-file": (2, cmd_record_file),
     "record-gsetting": (5, cmd_record_gsetting),
     "record-keybinding": (3, cmd_record_keybinding),
+    "record-desktop-keybinding": (4, cmd_record_desktop_keybinding),
     "record-group": (4, cmd_record_group),
     "record-service": (3, cmd_record_service),
     "plan-rollback": (1, cmd_plan_rollback),

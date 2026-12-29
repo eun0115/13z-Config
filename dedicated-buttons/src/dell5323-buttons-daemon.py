@@ -2,11 +2,12 @@
 """
 dell5323-buttons-daemon.py
 Zero-DKMS, Secure-Boot-safe userspace button handler for the Dell Inspiron 13z 5323.
+Works across GNOME, Cinnamon, MATE, KDE Plasma, XFCE, LXQt, and other Linux DEs.
 
-Hardware mapping confirmed on Ubuntu 26.04.1 LTS (Kernel 7.0.0-56-generic):
+Hardware mapping confirmed on Dell Inspiron 13z 5323:
   - Button 1 (Settings / QuickSet mapper):
       Upstream "Quickstart Button 1" (ACPI PNP0C32:00, phys quickstart/input*, KEY_UNKNOWN=240)
-      -> Opens dell5323-button-config (GTK3/GTK4-Cairo GUI to remap Button 3)
+      -> Opens dell5323-button-config (GTK3 / GTK4-Cairo / Zenity / KDialog GUI to remap Button 3)
   - Button 2 (MaxxAudio icon):
       Dell WMI event 0x0000 / 0xe02a (press) + 0xe02b (release)
       -> Supports BOTH native KEY_PROG2 (when upstream dell-wmi patch is present)
@@ -14,7 +15,7 @@ Hardware mapping confirmed on Ubuntu 26.04.1 LTS (Kernel 7.0.0-56-generic):
       -> Runs dell5323-audio-mode cycle
   - Button 3 (Instant Launch / Mic Mute):
       PS/2 atkbd scancode 0x60 mapped to !KEY_PROG3 (force_release + XF86Launch3) via udev hwdb
-      -> Handled by GNOME shortcut running dell5323-run-button3 (no root keyboard sniffer!)
+      -> Handled by native DE shortcut running dell5323-run-button3 (no root keyboard sniffer!)
 """
 
 import configparser
@@ -46,17 +47,6 @@ KEY_PROG1 = 148
 KEY_PROG2 = 149
 KEY_UNKNOWN = 240
 
-TARGET_NAMES = (
-    "Quickstart Button 1",
-    "Quickstart Button 2",
-    "Dell WMI hotkeys",
-)
-TARGET_SYSFS_MARKERS = (
-    "PNP0C32:00",
-    "PNP0C32:01",
-    "9DBB5994-A997-11DA-B012-B622A1EF5492",
-)
-
 DEFAULT_CONFIG_PATH = os.path.expanduser("~/.config/dell5323-buttons.conf")
 SYSTEM_CONFIG_PATH = "/etc/dell5323-buttons.conf"
 
@@ -64,10 +54,19 @@ _config_proc = None
 
 
 def desktop_env() -> dict:
-    """Ensure GUI apps & notifications inherit active Wayland/X11/D-Bus vars (cached)."""
-    needed = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP")
-    if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+    """Ensure GUI apps & notifications inherit active X11/Wayland/D-Bus vars across all DEs."""
+    needed = (
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    )
+    has_display = bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+    if has_display and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         return os.environ
+
     if shutil.which("systemctl"):
         try:
             out = subprocess.check_output(
@@ -83,6 +82,18 @@ def desktop_env() -> dict:
                         os.environ[k] = v
         except (OSError, subprocess.SubprocessError):
             pass
+
+    # Fallback for X11 sessions (e.g. minimal Cinnamon/MATE/XFCE) that didn't export DISPLAY to systemd
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        x_sockets = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if x_sockets:
+            disp_num = os.path.basename(x_sockets[0])[1:]
+            if disp_num.isdigit():
+                os.environ["DISPLAY"] = f":{disp_num}"
+    if os.environ.get("DISPLAY") and not os.environ.get("XAUTHORITY"):
+        xauth = os.path.expanduser("~/.Xauthority")
+        if os.path.isfile(xauth):
+            os.environ["XAUTHORITY"] = xauth
     return os.environ
 
 
@@ -123,6 +134,88 @@ def spawn_argv(argv: list) -> subprocess.Popen | None:
     except OSError as exc:
         log.warning("Failed to launch %s: %s", argv[0], exc)
         return None
+
+
+def _launch_first_available(candidates: list[str]) -> bool:
+    for cmd in candidates:
+        if shutil.which(cmd):
+            spawn_argv([cmd])
+            return True
+    return False
+
+
+def _de_ordered_candidates(kind: str) -> list[str]:
+    de = desktop_env().get("XDG_CURRENT_DESKTOP", "").lower()
+    if kind == "settings":
+        preferred = {
+            "cinnamon": ["cinnamon-settings"],
+            "mate": ["mate-control-center"],
+            "kde": ["systemsettings", "systemsettings5"],
+            "xfce": ["xfce4-settings-manager"],
+            "lxqt": ["lxqt-config"],
+            "gnome": ["gnome-control-center"],
+        }
+        fallback = [
+            "cinnamon-settings",
+            "mate-control-center",
+            "systemsettings",
+            "systemsettings5",
+            "xfce4-settings-manager",
+            "gnome-control-center",
+            "lxqt-config",
+        ]
+    elif kind == "calculator":
+        preferred = {
+            "cinnamon": ["gnome-calculator", "galculator"],
+            "mate": ["mate-calc", "galculator"],
+            "kde": ["kcalc"],
+            "xfce": ["galculator", "mate-calc", "gnome-calculator"],
+            "lxqt": ["qalculate-qt", "kcalc", "galculator"],
+            "gnome": ["gnome-calculator"],
+        }
+        fallback = [
+            "gnome-calculator",
+            "mate-calc",
+            "kcalc",
+            "galculator",
+            "qalculate-gtk",
+            "qalculate-qt",
+            "speedcrunch",
+            "xcalc",
+        ]
+    else:  # terminal
+        preferred = {
+            "cinnamon": ["gnome-terminal", "x-terminal-emulator"],
+            "mate": ["mate-terminal", "x-terminal-emulator"],
+            "kde": ["konsole"],
+            "xfce": ["xfce4-terminal"],
+            "lxqt": ["qterminal"],
+            "gnome": ["ptyxis", "kgx", "gnome-terminal"],
+        }
+        fallback = [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "ptyxis",
+            "kgx",
+            "konsole",
+            "mate-terminal",
+            "xfce4-terminal",
+            "qterminal",
+            "lxterminal",
+            "tilix",
+            "alacritty",
+            "kitty",
+            "xterm",
+        ]
+
+    ordered: list[str] = []
+    for key, cmds in preferred.items():
+        if key in de:
+            ordered.extend(cmds)
+    for cmd in fallback:
+        if cmd not in ordered:
+            ordered.append(cmd)
+    return ordered
 
 
 def action_open_button3_config() -> None:
@@ -173,17 +266,19 @@ def load_config() -> dict:
 def dispatch(action_spec: str) -> None:
     if not action_spec or action_spec.lower() == "none":
         return
-    if action_spec == "open-button3-config":
+    low = action_spec.lower()
+    if low == "open-button3-config":
         action_open_button3_config()
-    elif action_spec == "cycle-maxxaudio":
+    elif low == "cycle-maxxaudio":
         action_cycle_maxxaudio()
-    elif action_spec in ("toggle-mic-mute", "toggle-speaker-mute"):
+    elif low in ("toggle-mic-mute", "toggle-speaker-mute"):
         action_run_button3()
-    elif action_spec == "open-settings":
-        for cmd in ("gnome-control-center", "systemsettings", "xfce4-settings-manager"):
-            if shutil.which(cmd):
-                spawn_argv([cmd])
-                return
+    elif low == "open-settings":
+        _launch_first_available(_de_ordered_candidates("settings"))
+    elif low in ("open-calculator", "gnome-calculator"):
+        _launch_first_available(_de_ordered_candidates("calculator"))
+    elif low in ("open-terminal", "x-terminal-emulator"):
+        _launch_first_available(_de_ordered_candidates("terminal"))
     else:
         # Tokenize safely without shell=True to avoid shell-injection risks
         try:

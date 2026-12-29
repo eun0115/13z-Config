@@ -4,7 +4,7 @@
 # IMPORTANT: The Dell 5323 EC sends ONLY a make (press) scancode 0x60 with NO
 # break (release) scancode! The leading '!' enables atkbd force_release so the
 # kernel immediately synthesizes EV_KEY release (value=0) and prevents stuck-key
-# auto-repeat storms in GNOME.
+# auto-repeat storms across Linux desktops.
 #
 # Install to: /etc/udev/hwdb.d/90-dell5323-buttons.hwdb
 # Apply with: sudo systemd-hwdb update && sudo udevadm trigger --sysname-match="event*"

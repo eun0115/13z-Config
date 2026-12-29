@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# dell5323-run-button3 — Ultra-low-latency runner for Dedicated Physical Button 3
-# Pure bash hot path (zero Python startup on built-ins) bound to KEY_PROG3 / XF86Launch3.
+# dell5323-run-button3 — Ultra-low-latency cross-DE runner for Dedicated Physical Button 3
+# Pure bash hot path (zero Python startup on built-ins) bound to KEY_PROG3 / XF86Launch3
+# across GNOME, Cinnamon, MATE, KDE Plasma, XFCE, and LXQt.
 # Triggers the instant floating Icon OSD (dell5323-osd) matching the configured
 # Instant Launch action, with 1.5 s CloseNotification fallback if OSD isn't running.
 set -euo pipefail
@@ -113,6 +114,58 @@ if argv:
 PYEOF
 }
 
+launch_first() {
+    local cmd
+    for cmd in "$@"; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            "$cmd" </dev/null >/dev/null 2>&1 8>&- &
+            return 0
+        fi
+    done
+    return 1
+}
+
+launch_de_settings() {
+    local de="${XDG_CURRENT_DESKTOP:-}"
+    de="${de,,}"
+    case "$de" in
+        *cinnamon*) launch_first cinnamon-settings && return 0 ;;
+        *mate*)     launch_first mate-control-center && return 0 ;;
+        *kde*|*plasma*) launch_first systemsettings systemsettings5 && return 0 ;;
+        *xfce*)     launch_first xfce4-settings-manager && return 0 ;;
+        *lxqt*)     launch_first lxqt-config && return 0 ;;
+        *gnome*)    launch_first gnome-control-center && return 0 ;;
+    esac
+    launch_first cinnamon-settings mate-control-center systemsettings systemsettings5 xfce4-settings-manager gnome-control-center lxqt-config || true
+}
+
+launch_de_calculator() {
+    local de="${XDG_CURRENT_DESKTOP:-}"
+    de="${de,,}"
+    case "$de" in
+        *mate*)     launch_first mate-calc galculator && return 0 ;;
+        *kde*|*plasma*) launch_first kcalc qalculate-qt && return 0 ;;
+        *xfce*)     launch_first galculator mate-calc gnome-calculator && return 0 ;;
+        *lxqt*)     launch_first qalculate-qt kcalc galculator && return 0 ;;
+        *cinnamon*|*gnome*) launch_first gnome-calculator galculator && return 0 ;;
+    esac
+    launch_first gnome-calculator mate-calc kcalc galculator qalculate-gtk qalculate-qt speedcrunch xcalc || true
+}
+
+launch_de_terminal() {
+    local de="${XDG_CURRENT_DESKTOP:-}"
+    de="${de,,}"
+    case "$de" in
+        *mate*)     launch_first mate-terminal x-terminal-emulator && return 0 ;;
+        *kde*|*plasma*) launch_first konsole && return 0 ;;
+        *xfce*)     launch_first xfce4-terminal && return 0 ;;
+        *lxqt*)     launch_first qterminal && return 0 ;;
+        *cinnamon*) launch_first gnome-terminal x-terminal-emulator && return 0 ;;
+        *gnome*)    launch_first ptyxis kgx gnome-terminal && return 0 ;;
+    esac
+    launch_first x-terminal-emulator gnome-terminal ptyxis kgx konsole mate-terminal xfce4-terminal qterminal lxterminal tilix alacritty kitty xterm || true
+}
+
 toggle_mic_mute() {
     if command -v wpctl >/dev/null 2>&1; then
         timeout 1 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle >/dev/null 2>&1 || true
@@ -141,6 +194,11 @@ toggle_speaker_mute() {
         fi
     elif command -v pactl >/dev/null 2>&1; then
         timeout 1 pactl set-sink-mute @DEFAULT_SINK@ toggle >/dev/null 2>&1 || true
+        if timeout 1 pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -qi "yes"; then
+            show_feedback "audio-volume-muted-symbolic" "Audio Muted" "Audio Output"
+        else
+            show_feedback "audio-volume-high-symbolic" "Audio Live" "Audio Output"
+        fi
     fi
 }
 
@@ -168,20 +226,15 @@ case "${action,,}" in
         ;;
     open-settings)
         show_feedback "preferences-system-symbolic" "Settings" "Instant Launch"
-        for cmd in gnome-control-center systemsettings xfce4-settings-manager; do
-            if command -v "$cmd" >/dev/null 2>&1; then
-                "$cmd" </dev/null >/dev/null 2>&1 8>&- &
-                break
-            fi
-        done
+        launch_de_settings
         ;;
-    gnome-calculator)
+    open-calculator|gnome-calculator)
         show_feedback "accessories-calculator-symbolic" "Calculator" "Instant Launch"
-        gnome-calculator </dev/null >/dev/null 2>&1 8>&- &
+        launch_de_calculator
         ;;
-    x-terminal-emulator)
+    open-terminal|x-terminal-emulator)
         show_feedback "utilities-terminal-symbolic" "Terminal" "Instant Launch"
-        x-terminal-emulator </dev/null >/dev/null 2>&1 8>&- &
+        launch_de_terminal
         ;;
     xdg-open\ *)
         show_feedback "web-browser-symbolic" "Browser" "Instant Launch"

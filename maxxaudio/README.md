@@ -37,6 +37,3 @@ dell5323-audio-mode preamp +1.5        # Adjust DSP preamp live (clamped [-12.0,
 dell5323-audio-mode set off            # Switch to flat unity bypass
 sudo bash scripts/uninstall.sh         # Exact manifest-driven rollback
 ```
-
-- Archived legacy static presets: `legacy/static-presets/` (not installed)
-- Optional top-bar tray icon: `optional/tray/` (not installed by default)

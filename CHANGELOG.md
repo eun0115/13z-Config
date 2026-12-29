@@ -2,7 +2,23 @@
 
 All notable changes are documented here. Release tags (`v0.1.0`, etc.) are intentionally deferred until physical re-validation on the Dell Inspiron 13z 5323 completes.
 
-## [Unreleased] — `feature/stability-and-optimization`
+## [Unreleased] — Cross-DE Adaptability & Linux Cleanup
+
+### Added
+- **Cross-Desktop Environment Auto-Detection & Button 3 Shortcut Binding:** Added `dell5323_detect_de`, `dell5323_register_button3_shortcut`, and `dell5323_remove_desktop_keybinding` (`scripts/lib-dell5323-installer.sh` + `scripts/manifest_helper.py`) supporting **GNOME**, **Cinnamon**, **MATE**, **KDE Plasma 5 & 6** (`Launch (5)` Qt mapping + `.desktop` service entry), **XFCE** (`xfconf-query`), and **LXQt** (`globalkeyshortcuts.conf`) with full manifest-driven rollback and optional `DELL5323_DE=` override.
+- **Cross-DE Touchpad Defaults & Action Launchers:** `alps-touchpad/scripts/install.sh` adapts `gsettings` across GNOME, Cinnamon, and MATE (while libinput quirks + Xorg config cover KDE/XFCE/LXQt); `dell5323-button-config.py`, `dell5323-run-button3`, and `dell5323-buttons-daemon.py` now use DE-aware `open-settings`, `open-calculator`, and `open-terminal` actions plus `kdialog` fallback for KDE Plasma.
+
+### Changed
+- **Cross-DE User Services & X11 Env Startup:** Changed `dell5323-buttons.service` and `dell5323-osd.service` from GNOME/KDE-only `WantedBy=graphical-session.target` to `WantedBy=default.target` so Buttons 1, 2, and the floating OSD reliably start at login on Cinnamon, MATE, XFCE, and LXQt; updated `dell5323-osd.py` and `dell5323-buttons-daemon.py` to import `XAUTHORITY` and wait cleanly for `DISPLAY`.
+- **Distro-Safe `hwdb` Reload:** `dedicated-buttons/scripts/{install,uninstall}.sh` fall back to `udevadm hwdb --update` when standalone `systemd-hwdb` is absent.
+
+### Removed (Redundant Linux Cleanup)
+- Removed unused legacy Linux artifacts: `dedicated-buttons/legacy-dkms/`, `maxxaudio/legacy/static-presets/`, `maxxaudio/optional/tray/`, and 11 redundant `.gitkeep` placeholder files / empty directories (`alps-touchpad/patches/`, `alps-touchpad/src/`, `documentation/`).
+- Removed unused legacy config keys (`KEY_PROG4`, `KEY_CONFIG`), dead Python constants (`TARGET_NAMES`, `TARGET_SYSFS_MARKERS`), and duplicated GNOME keybinding uninstall code.
+
+---
+
+## [Audit & Stabilization] — `feature/stability-and-optimization`
 
 ### Added
 - **Centralized Installation Manifest & Rollback Engine:** `scripts/manifest_helper.py` and `scripts/lib-dell5323-installer.sh` storing atomic JSON state in `/var/lib/dell5323-drivers/manifest.json` and `0700` pre-install backups in `/var/lib/dell5323-drivers/backups/`.

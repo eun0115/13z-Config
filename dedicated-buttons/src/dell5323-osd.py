@@ -1,49 +1,93 @@
 #!/usr/bin/env python3
 """
 dell5323-osd.py
-Lightweight, zero-lag Instant Launch floating Icon OSD popup for the
-Dell Inspiron 13z 5323 (replaces slow GNOME text notifications for Button 3).
+Lightweight, zero-lag Instant Launch & MaxxAudio floating Icon OSD popup for the
+Dell Inspiron 13z 5323 across GNOME, Cinnamon, MATE, KDE Plasma, XFCE, and LXQt.
 
 Architecture:
-  - Uses XWayland/X11 override-redirect Gtk.WindowType.POPUP so Ubuntu Dock /
-    taskbar / Alt-Tab NEVER show an app icon when Button 3 is pressed, and the
-    pill sits cleanly at bottom-center like Ubuntu's native Volume/Brightness OSD.
+  - Uses X11/XWayland override-redirect Gtk.WindowType.POPUP so panels, docks,
+    taskbars, and Alt-Tab NEVER show an app icon when a button is pressed, and
+    the pill sits cleanly at bottom-center like native volume/brightness OSDs.
   - Resident GTK 3 process (0% CPU when hidden, pure 2D safe on Ivy Bridge HD 4000)
   - Listens on $XDG_RUNTIME_DIR/dell5323-osd.fifo (<1 ms trigger from bash!)
-  - Never steals keyboard/mouse focus and auto-hides cleanly in 650 ms
+  - Never steals keyboard/mouse focus and auto-hides cleanly in 1500 ms (1.5 s)
 """
 
+import glob
 import os
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import time
 
-# Ensure DISPLAY is available from systemd user session before initializing GDK
-if not os.environ.get("DISPLAY") and shutil.which("systemctl"):
-    try:
-        out = subprocess.check_output(
-            ["systemctl", "--user", "show-environment"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=1.0,
-        )
-        for line in out.splitlines():
-            if line.startswith("DISPLAY=") and line.split("=", 1)[1]:
-                os.environ["DISPLAY"] = line.split("=", 1)[1]
-                break
-    except (OSError, subprocess.SubprocessError):
-        pass
+
+def _import_display_env() -> None:
+    """Import DISPLAY, WAYLAND_DISPLAY, and XAUTHORITY from systemd user env (or local X11)."""
+    if shutil.which("systemctl"):
+        try:
+            out = subprocess.check_output(
+                ["systemctl", "--user", "show-environment"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+            )
+            for line in out.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    if k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY") and v and not os.environ.get(k):
+                        os.environ[k] = v
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        x_sockets = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if x_sockets:
+            disp_num = os.path.basename(x_sockets[0])[1:]
+            if disp_num.isdigit():
+                os.environ["DISPLAY"] = f":{disp_num}"
+
+    if os.environ.get("DISPLAY") and not os.environ.get("XAUTHORITY"):
+        xauth = os.path.expanduser("~/.Xauthority")
+        if os.path.isfile(xauth):
+            os.environ["XAUTHORITY"] = xauth
+
+
+def _wait_for_x11_display() -> bool:
+    """
+    Because dell5323-osd.service runs under default.target (so it also starts on
+    Cinnamon/MATE/XFCE/LXQt where graphical-session.target is not used), wait briefly
+    for the graphical session to export DISPLAY. On pure Wayland without XWayland,
+    exit cleanly after a short grace period so CloseNotification fallback takes over.
+    """
+    _import_display_env()
+    if os.environ.get("DISPLAY"):
+        return True
+
+    deadline = time.monotonic() + 30.0
+    wayland_seen_at = None
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        _import_display_env()
+        if os.environ.get("DISPLAY"):
+            return True
+        if os.environ.get("WAYLAND_DISPLAY"):
+            if wayland_seen_at is None:
+                wayland_seen_at = time.monotonic()
+            elif time.monotonic() - wayland_seen_at >= 5.0:
+                return False
+    return False
+
 
 # Force X11/XWayland backend so Gtk.WindowType.POPUP uses X11 override-redirect:
-# - NEVER appears in Ubuntu Dock / taskbar / Alt-Tab
-# - Supports exact bottom-center positioning matching native GNOME OSD
-if os.environ.get("DISPLAY"):
+# - NEVER appears in dock / panel / taskbar / Alt-Tab
+# - Supports exact bottom-center positioning on X11 and XWayland desktops
+if _wait_for_x11_display():
     os.environ["GDK_BACKEND"] = "x11"
 else:
-    # Without XWayland/X11, avoid creating a Wayland xdg_toplevel that flashes in the dock;
-    # exit cleanly so dell5323-run-button3 uses its 650 ms CloseNotification fallback.
+    # Without X11/XWayland, avoid creating a Wayland xdg_toplevel that flashes in the dock;
+    # exit cleanly so callers use their 1.5 s CloseNotification fallback.
     sys.exit(0)
 
 import gi
@@ -51,6 +95,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
+
 
 def get_private_runtime_dir() -> str:
     xdg = os.environ.get("XDG_RUNTIME_DIR", "")

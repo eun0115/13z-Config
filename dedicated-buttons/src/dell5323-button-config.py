@@ -6,8 +6,10 @@ settings dialog on the Dell Inspiron 13z 5323.
 
 Opened by Dedicated Physical Button 1 (Settings / Gears icon) to configure
 the action bound to Dedicated Physical Button 3 (Instant Launch button).
-Saves directly to ~/.config/dell5323-buttons.conf, which dell5323-buttons-daemon
-reloads dynamically on the next press.
+Saves directly to ~/.config/dell5323-buttons.conf, which dell5323-run-button3
+and dell5323-buttons-daemon reload dynamically on the next press.
+
+UI fallback chain: GTK 3 -> GTK 4 (Cairo) -> Zenity -> KDialog (KDE).
 """
 
 import configparser
@@ -19,15 +21,15 @@ import sys
 USER_CONFIG_PATH = os.path.expanduser("~/.config/dell5323-buttons.conf")
 SYSTEM_CONFIG_PATH = "/etc/dell5323-buttons.conf"
 
-# Presets shown in the Instant Launch mapper UI
+# Cross-DE presets shown in the Instant Launch mapper UI
 PRESETS = [
     ("toggle-mic-mute", "Toggle Microphone Mute (Default)"),
     ("toggle-speaker-mute", "Toggle Speaker / Output Mute"),
     ("cycle-maxxaudio", "Cycle MaxxAudio 4 Sound Mode"),
     ("open-settings", "Open System Settings"),
     ("xdg-open https://", "Open Default Web Browser"),
-    ("gnome-calculator", "Open Calculator"),
-    ("x-terminal-emulator", "Open Terminal"),
+    ("open-calculator", "Open Calculator"),
+    ("open-terminal", "Open Terminal"),
     ("none", "Disabled (Do Nothing)"),
 ]
 
@@ -39,14 +41,15 @@ def read_config() -> configparser.ConfigParser:
         "KEY_PROG1": "open-button3-config",
         "KEY_PROG2": "cycle-maxxaudio",
         "KEY_PROG3": "toggle-mic-mute",
-        "KEY_PROG4": "toggle-mic-mute",
-        "KEY_CONFIG": "open-button3-config",
     }
     for path in (SYSTEM_CONFIG_PATH, USER_CONFIG_PATH):
         if os.path.isfile(path):
             cfg.read(path)
     if "buttons" not in cfg:
         cfg["buttons"] = {}
+    # Drop legacy unused keys if present from older config files
+    cfg["buttons"].pop("KEY_PROG4", None)
+    cfg["buttons"].pop("KEY_CONFIG", None)
     return cfg
 
 
@@ -54,7 +57,6 @@ def save_button3_action(action: str) -> None:
     cleaned = action.replace("\r", "").replace("\n", "").strip() or "none"
     cfg = read_config()
     cfg["buttons"]["KEY_PROG3"] = cleaned
-    cfg["buttons"]["KEY_PROG4"] = cleaned
     os.makedirs(os.path.dirname(USER_CONFIG_PATH), exist_ok=True)
     with open(USER_CONFIG_PATH, "w", encoding="utf-8") as f:
         f.write("# Dell Inspiron 13z 5323 Dedicated Physical Buttons User Config\n")
@@ -92,7 +94,7 @@ def notify_saved(action: str) -> None:
                     "notify-send",
                     "-a", "Dell Instant Launch",
                     "-i", "preferences-system",
-                    "-t", "900",
+                    "-t", "1500",
                     "-h", "boolean:transient:true",
                     "-h", "string:x-canonical-private-synchronous:dell5323-button3",
                     "Button 3 Updated",
@@ -145,7 +147,7 @@ def run_gtk4_ui(current_action: str) -> int:
         dropdown = Gtk.DropDown.new_from_strings(labels)
 
         custom_entry = Gtk.Entry()
-        custom_entry.set_placeholder_text("e.g. firefox, gnome-terminal, /path/to/script.sh")
+        custom_entry.set_placeholder_text("e.g. firefox, konsole, /path/to/script.sh")
 
         if current_action in preset_values:
             dropdown.set_selected(preset_values.index(current_action))
@@ -233,7 +235,7 @@ def run_gtk_ui(current_action: str) -> int:
     combo.append_text("Custom Command...")
 
     custom_entry = Gtk.Entry()
-    custom_entry.set_placeholder_text("e.g. firefox, gnome-terminal, /path/to/script.sh")
+    custom_entry.set_placeholder_text("e.g. firefox, konsole, /path/to/script.sh")
 
     if current_action in preset_values:
         combo.set_active(preset_values.index(current_action))
@@ -336,11 +338,50 @@ def run_zenity_ui(current_action: str) -> int:
     return 0
 
 
+def run_kdialog_ui(current_action: str) -> int:
+    args = [
+        "kdialog",
+        "--title", "Dell Inspiron 13z 5323 — Instant Launch Settings",
+        "--radiolist", "Select action for Dedicated Button 3:",
+    ]
+    matched = False
+    for val, label in PRESETS:
+        is_on = val == current_action
+        if is_on:
+            matched = True
+        args.extend([val, label, "on" if is_on else "off"])
+    args.extend(["__custom__", "Enter a custom command...", "off" if matched else "on"])
+
+    res = subprocess.run(args, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        return 0
+    chosen = (res.stdout or "").strip()
+    if chosen == "__custom__":
+        ent = subprocess.run(
+            [
+                "kdialog",
+                "--title", "Custom Command for Button 3",
+                "--inputbox", "Enter command to run when Button 3 is pressed:",
+                current_action,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ent.returncode != 0:
+            return 0
+        chosen = (ent.stdout or "").strip() or "none"
+    if chosen:
+        save_button3_action(chosen)
+        notify_saved(chosen)
+    return 0
+
+
 def main() -> int:
     cfg = read_config()
     current = cfg["buttons"].get("KEY_PROG3", "toggle-mic-mute")
 
-    # Prefer GTK 3 first (zero-hang on Ivy Bridge HD 4000), then GTK 4 (Cairo), then Zenity
+    # Prefer GTK 3 first (zero-hang on Ivy Bridge HD 4000), then GTK 4 (Cairo), then Zenity/KDialog
     for ui_fn in (run_gtk_ui, run_gtk4_ui):
         try:
             return ui_fn(current)
@@ -349,6 +390,8 @@ def main() -> int:
 
     if shutil.which("zenity"):
         return run_zenity_ui(current)
+    if shutil.which("kdialog"):
+        return run_kdialog_ui(current)
     print(f"Current Button 3 action: {current}")
     print(f"Edit {USER_CONFIG_PATH} to change KEY_PROG3.")
     return 1

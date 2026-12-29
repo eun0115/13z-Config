@@ -8,11 +8,18 @@
 ## 1. Prerequisites
 
 - **Validated OS:** Ubuntu 26.04.1 LTS (Kernel `7.0.0-56-generic`, PipeWire `1.6.2`, WirePlumber `1.6.2`, GNOME Wayland + XWayland, Secure Boot enabled)
-- **Expected Compatibility (unverified on other distros):** Ubuntu 24.04+ and systemd/PipeWire/libinput Linux distributions with `CONFIG_MOUSE_PS2_ALPS=y` and `CONFIG_ACPI_QUICKSTART=m/y`
+- **Desktop Environment Support (auto-detected, or override with `DELL5323_DE=<gnome|cinnamon|mate|kde|xfce|lxqt>`):**
+  - **GNOME** (Ubuntu, Pop!_OS, Fedora Workstation, Budgie)
+  - **Cinnamon** (Linux Mint Cinnamon, Fedora/Arch Cinnamon)
+  - **MATE** (Ubuntu MATE, Linux Mint MATE)
+  - **KDE Plasma 5 & 6** (Kubuntu, Fedora KDE, Arch KDE)
+  - **XFCE** (Xubuntu, Linux Mint XFCE, Debian XFCE)
+  - **LXQt** (Lubuntu, Fedora/Arch LXQt)
+  - **Other WMs (i3, Sway, Hyprland, Openbox):** bind `XF86Launch3` → `/usr/local/bin/dell5323-run-button3`
 - **Required system binaries (checked automatically by preflight):**
-  - `systemd` (`/run/systemd/system`), `python3`, `install`, `awk`, `pipewire`, `pw-cli`, `pw-dump`, `systemd-hwdb`, `udevadm`, `journalctl`
+  - `systemd` (`/run/systemd/system`), `python3`, `install`, `awk`, `pipewire`, `pw-cli`, `pw-dump`, `udevadm`, `journalctl`
 - **Recommended desktop packages:**
-  - `wpctl` (WirePlumber), `libnotify-bin` (`notify-send`), `python3-gi`, `gir1.2-gtk-3.0`, `libinput-tools` (for diagnostics)
+  - `wpctl` (WirePlumber), `libnotify-bin` (`notify-send`), `python3-gi`, `gir1.2-gtk-3.0` (or `zenity`/`kdialog` for Button 1 GUI), `libinput-tools` (for diagnostics)
 
 ---
 
@@ -55,8 +62,8 @@ Every install records system changes in:
 
 What is preserved on **first install only** (repeated installs are idempotent and never overwrite original backups):
 - Pre-existing target files (content, permissions, UID/GID, or symlink target)
-- Original GNOME touchpad `gsettings` values (`tap-to-click`, `tap-and-drag`, `two-finger-scrolling-enabled`, `disable-while-typing`, `click-method`, `speed`)
-- Registered GNOME custom keybinding slot (`dell5323-button3` / `Launch3`)
+- Original touchpad `gsettings` values (GNOME, Cinnamon, or MATE)
+- Registered Button 3 custom shortcut across GNOME, Cinnamon, MATE, KDE Plasma, XFCE (preserving prior binding), or LXQt
 - Whether `$SUDO_USER` was already a member of `systemd-journal` prior to installation
 - Reference-counted shared files and services (`dell5323-osd` / `dell5323-osd.service` shared by `audio` and `buttons`)
 
@@ -97,4 +104,4 @@ sudo bash uninstall-all.sh --audio
 sudo bash uninstall-all.sh --buttons
 ```
 
-Rollback automatically restores backed-up pre-existing files with original ownership/permissions, removes newly created files, restores original GNOME touchpad `gsettings`, removes the `dell5323-button3` GNOME shortcut, reverts `systemd-journal` membership if added by the installer, disables systemd user units, and removes `/var/lib/dell5323-drivers/` once all components are uninstalled. Reboot once after full rollback to clear stock kernel `snd-hda-intel` and `atkbd` `force_release` state.
+Rollback automatically restores backed-up pre-existing files with original ownership/permissions, removes newly created files, restores original touchpad `gsettings`, removes the Button 3 shortcut for your desktop environment (GNOME, Cinnamon, MATE, KDE Plasma, XFCE, or LXQt), reverts `systemd-journal` membership if added by the installer, disables systemd user units, and removes `/var/lib/dell5323-drivers/` once all components are uninstalled. Reboot once after full rollback to clear stock kernel `snd-hda-intel` and `atkbd` `force_release` state.
